@@ -7,6 +7,7 @@
 
 # Protobuf conformance tests.
 
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "objc_library")
 load("@rules_java//java:defs.bzl", "java_binary")
@@ -23,6 +24,7 @@ load("//bazel:java_proto_library.bzl", "java_proto_library")
 load("//bazel:proto_library.bzl", "proto_library")
 load("//bazel:py_proto_library.bzl", "py_proto_library")
 load("//build_defs:internal_shell.bzl", "inline_sh_binary")
+load("//conformance:conformance.bzl", "conformance_suite", "conformance_test", "failure_lists")
 
 exports_files([
     "bazel_conformance_test_runner.sh",
@@ -133,6 +135,7 @@ test_suite(
         "test_environment_test",
         "test_fixture_test",
         "testee_test",
+        "//conformance/bzl_tests:conformance_bzl_test",
     ],
 )
 
@@ -190,6 +193,31 @@ cc_test(
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
+)
+
+# The packages using conformance_test() (conformance.bzl), which links the
+# suite libraries below and :test_environment_main into each test.  Add a
+# package here when it moves its conformance test to the macro.
+package_group(
+    name = "conformance_test_users",
+    packages = [
+        "//conformance/...",
+    ],
+)
+
+# The gtest-based binary conformance suite (:binary_conformance_tests), one
+# file per migrated group.  A single alwayslink library so that linking it into
+# conformance_test_runner (or any binary using test_environment_main) registers
+# every test.  Each migrated group adds its file here; until the first one does
+# the library is empty, and cpp_binary_test registers no test and passes.
+conformance_suite(
+    name = "binary",
+    srcs = [],
+    # conformance_test() links :binary_conformance_tests into every test it
+    # creates, so it must be visible wherever that macro is used (see
+    # :conformance_test_users; a package moving its conformance test to the
+    # macro is added there).
+    visibility = [":conformance_test_users"],
 )
 
 cc_library(
@@ -618,7 +646,9 @@ cc_test(
         "//src/google/protobuf",
         "//src/google/protobuf/testing",
         "//src/google/protobuf/testing:file",
+        "@abseil-cpp//absl/base:log_severity",
         "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/log:scoped_mock_log",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
@@ -706,11 +736,14 @@ cc_test(
 )
 
 # The main() for gtest-based conformance suites.  Depend on this instead of a
-# generic gtest main.
+# generic gtest main.  conformance_test() (conformance.bzl) adds it as an
+# implicit dep, so it must be visible wherever that macro is used (see
+# :conformance_test_users).
 cc_library(
     name = "test_environment_main",
     testonly = 1,
     srcs = ["test_environment_main.cc"],
+    visibility = [":conformance_test_users"],
     deps = [
         ":test_environment",
         ":test_environment_flags",
@@ -721,6 +754,32 @@ cc_library(
         "@googletest//:gtest",
     ],
     alwayslink = 1,
+)
+
+bzl_library(
+    name = "conformance_bzl",
+    srcs = ["conformance.bzl"],
+    visibility = ["//conformance/bzl_tests:__pkg__"],
+    deps = [
+        "@rules_cc//cc:defs",
+    ],
+)
+
+# The expected-failure lists of the conformance_test()s below, one file per
+# test and suite (e.g. failure_lists/cpp_binary.txt).  Update them with
+# `bazel run :<test>_<suite>_test -- --fix`; see conformance.bzl.
+failure_lists(name = "failure_lists")
+
+# The gtest-based conformance tests of the C++ testee: cpp_binary_test (and one
+# more per suite as they are migrated), grouped under the :cpp test_suite.
+# They run alongside the legacy conformance_cpp_test, which stays the
+# authoritative test until the migration completes.
+# TODO: drop conformance_cpp_test once every suite is migrated.
+conformance_test(
+    name = "cpp",
+    failure_lists = ":failure_lists",
+    maximum_edition = "2026",
+    testee = ":conformance_cpp",
 )
 
 # A tiny conformance suite exercising the framework end to end.  It

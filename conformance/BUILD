@@ -69,16 +69,24 @@ cc_library(
         "//src/google/protobuf:descriptor_legacy",
         "//src/google/protobuf:endian",
         "//src/google/protobuf/util:differencer",
+        "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/container:btree",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 
+# The transitional main of conformance_test_runner: runs the legacy suites
+# above and any gtest-based conformance suites linked into the same binary
+# (none yet) with one command line and one verdict.  See
+# conformance_test_main.cc.
 cc_library(
     name = "conformance_test_main",
     testonly = 1,
@@ -86,7 +94,47 @@ cc_library(
     deps = [
         ":binary_json_conformance_suite",
         ":conformance_test_lib",
+        ":filtering_test_runner",
+        ":fork_pipe_runner",
+        ":recording_test_runner",
+        ":result_ledger",
+        ":test_environment",
+        ":test_runner",
+        ":testee",
         ":text_format_conformance_suite",
+        "//src/google/protobuf",
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/cleanup",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_test(
+    name = "conformance_test_runner_test",
+    srcs = ["conformance_test_runner_test.cc"],
+    deps = [
+        ":conformance_cc_proto",
+        ":conformance_test_lib",
+        ":test_runner",
+        "//src/google/protobuf",
+        "//src/google/protobuf/testing:protobuf_test",
+        "@abseil-cpp//absl/cleanup",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -120,9 +168,12 @@ test_suite(
     tests = [
         "binary_test_util_test",
         "binary_wireformat_test",
+        "conformance_test_runner_test",
         "failure_list_test",
         "failure_list_trie_node_test",
+        "filtering_test_runner_test",
         "matchers_test",
+        "merged_runner_gtest_phase_test",
         "naming_test",
         "recording_test_runner_test",
         "result_ledger_test",
@@ -298,6 +349,32 @@ cc_test(
         "@abseil-cpp//absl/crc:crc32c",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "filtering_test_runner",
+    srcs = ["filtering_test_runner.cc"],
+    hdrs = ["filtering_test_runner.h"],
+    deps = [
+        ":conformance_cc_proto",
+        ":test_runner",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+cc_test(
+    name = "filtering_test_runner_test",
+    srcs = ["filtering_test_runner_test.cc"],
+    deps = [
+        ":conformance_cc_proto",
+        ":filtering_test_runner",
+        ":mock_test_runner",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
@@ -509,6 +586,7 @@ cc_library(
     deps = [
         ":binary_wireformat",
         ":conformance_cc_proto",
+        ":filtering_test_runner",
         ":global_test_environment",
         ":testee",
         "//src/google/protobuf",
@@ -784,6 +862,44 @@ cc_binary(
     testonly = 1,
     visibility = ["//visibility:public"],
     deps = [":conformance_test_main"],
+)
+
+# A merged runner binary with a tiny gtest conformance suite linked in, used by
+# merged_runner_gtest_phase_test to exercise RunGtestPhase() before real suites
+# migrate.
+cc_binary(
+    name = "merged_runner_sample_runner",
+    testonly = 1,
+    srcs = ["merged_runner_sample_suite.cc"],
+    deps = [
+        ":binary_wireformat",
+        ":conformance_test_main",
+        ":matchers",
+        ":test_fixture",
+        "//:test_messages_proto3_cc_proto",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_test(
+    name = "merged_runner_gtest_phase_test",
+    srcs = ["merged_runner_gtest_phase_test.cc"],
+    data = [
+        ":conformance_cpp",
+        ":merged_runner_sample_runner",
+    ],
+    env = {
+        "SAMPLE_RUNNER": "$(rlocationpath :merged_runner_sample_runner)",
+        "TESTEE": "$(rlocationpath :conformance_cpp)",
+    },
+    deps = [
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@bazel_tools//tools/cpp/runfiles",
+        "@googletest//:gtest",
+    ],
 )
 
 proto_library(

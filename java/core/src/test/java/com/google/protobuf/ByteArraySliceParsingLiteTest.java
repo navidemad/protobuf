@@ -7,6 +7,7 @@
 
 package com.google.protobuf;
 
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.protobuf.UnittestLite.optionalBytesExtensionLite;
 import static com.google.protobuf.UnittestLite.optionalStringExtensionLite;
 import static com.google.protobuf.UnittestLite.packedFixed64ExtensionLite;
@@ -56,7 +57,57 @@ public class ByteArraySliceParsingLiteTest {
         TestAllTypesLite.newBuilder().setOneofBytes(ByteString.copyFromUtf8("abc")).build(),
         // UTF-8 validated strings.
         Proto3MessageLite.newBuilder().setFieldString9("abc").build(),
-        Proto3MessageLite.newBuilder().addFieldStringList26("abc").build());
+        Proto3MessageLite.newBuilder().addFieldStringList26("abc").build(),
+        Proto3MessageLite.newBuilder().setFieldString61("abc").build());
+  }
+
+  @Test
+  public void oneofString_strictProto3AndLenientProto2ByteArrayParsing() throws Exception {
+    Parser<Proto3MessageLite> proto3Parser =
+        uncheckedParserFor(Proto3MessageLite.getDefaultInstance());
+    Parser<TestAllTypesLite> proto2Parser =
+        uncheckedParserFor(TestAllTypesLite.getDefaultInstance());
+
+    // Valid empty, ASCII, and multi-byte UTF-8 oneof strings on both proto3 and proto2.
+    String[] validStrings = {"", "hello_ascii_0123", "caf\u00e9\u20ac\uD83D\uDE00!"};
+    for (String s : validStrings) {
+      byte[] p3Bytes = Proto3MessageLite.newBuilder().setFieldString61(s).build().toByteArray();
+      Proto3MessageLite p3Parsed =
+          proto3Parser.parseFrom(p3Bytes, 0, p3Bytes.length, NO_EXTENSIONS);
+      assertThat(p3Parsed.getFieldString61()).isEqualTo(s);
+
+      byte[] p2Bytes = TestAllTypesLite.newBuilder().setOneofString(s).build().toByteArray();
+      TestAllTypesLite p2Parsed = proto2Parser.parseFrom(p2Bytes, 0, p2Bytes.length, NO_EXTENSIONS);
+      assertThat(p2Parsed.getOneofString()).isEqualTo(s);
+    }
+
+    // Proto3 oneof string must reject invalid UTF-8 and leave oneofCase untouched on mergeFrom.
+    byte[] p3ValidWire =
+        Proto3MessageLite.newBuilder().setFieldString61("abcd").build().toByteArray();
+    byte[] p3InvalidWire = p3ValidWire.clone();
+    p3InvalidWire[p3InvalidWire.length - 2] = (byte) 0xFF;
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () -> proto3Parser.parseFrom(p3InvalidWire, 0, p3InvalidWire.length, NO_EXTENSIONS));
+    Proto3MessageLite.Builder p3Builder = Proto3MessageLite.newBuilder();
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () -> p3Builder.mergeFrom(p3InvalidWire, 0, p3InvalidWire.length, NO_EXTENSIONS));
+    assertThat(p3Builder.getTestOneofCase())
+        .isEqualTo(Proto3MessageLite.TestOneofCase.TESTONEOF_NOT_SET);
+
+    // Proto2 oneof string must decode invalid UTF-8 leniently with U+FFFD replacement.
+    byte[] p2ValidWire = TestAllTypesLite.newBuilder().setOneofString("abcd").build().toByteArray();
+    byte[] p2InvalidWire = p2ValidWire.clone();
+    p2InvalidWire[p2InvalidWire.length - 2] = (byte) 0xFF;
+    TestAllTypesLite p2Lenient =
+        proto2Parser.parseFrom(p2InvalidWire, 0, p2InvalidWire.length, NO_EXTENSIONS);
+    assertThat(p2Lenient.getOneofString()).isEqualTo("ab\uFFFDd");
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T extends MessageLite> Parser<T> uncheckedParserFor(T type) {
+    return (Parser<T>) parserFor(type);
   }
 
   @Test

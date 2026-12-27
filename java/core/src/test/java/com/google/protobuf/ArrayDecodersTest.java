@@ -454,6 +454,102 @@ public class ArrayDecodersTest {
         .isEqualTo(InvalidProtocolBufferException.truncatedMessage().getMessage());
   }
 
+  @Test
+  public void testDecodeString_strictAndLenient_asciiEmptyAndMultibyteAtOffset() throws Exception {
+    String ascii20 = "0123456789abcdefghij";
+    ByteString.Output out = ByteString.newOutput();
+    CodedOutputStream cos = CodedOutputStream.newInstance(out);
+    cos.writeInt32NoTag(999);
+    cos.writeStringNoTag(ascii20);
+    cos.writeStringNoTag("");
+    cos.writeStringNoTag("caf\u00e9\u20ac\uD83D\uDE00");
+    cos.writeStringNoTag(ascii20);
+    cos.writeStringNoTag("");
+    cos.writeStringNoTag("caf\u00e9\u20ac\uD83D\uDE00");
+    cos.flush();
+    byte[] validBuf = out.toByteString().toByteArray();
+
+    int startPos = ArrayDecoders.decodeVarint32(validBuf, 0, registers);
+    int pos = ArrayDecoders.decodeStringRequireUtf8(validBuf, startPos, registers);
+    assertThat(registers.object1).isEqualTo(ascii20);
+    pos = ArrayDecoders.decodeStringRequireUtf8(validBuf, pos, registers);
+    assertThat(registers.object1).isEqualTo("");
+    pos = ArrayDecoders.decodeStringRequireUtf8(validBuf, pos, registers);
+    assertThat(registers.object1).isEqualTo("caf\u00e9\u20ac\uD83D\uDE00");
+
+    pos = ArrayDecoders.decodeString(validBuf, pos, registers);
+    assertThat(registers.object1).isEqualTo(ascii20);
+    pos = ArrayDecoders.decodeString(validBuf, pos, registers);
+    assertThat(registers.object1).isEqualTo("");
+    pos = ArrayDecoders.decodeString(validBuf, pos, registers);
+    assertThat(registers.object1).isEqualTo("caf\u00e9\u20ac\uD83D\uDE00");
+    assertThat(pos).isEqualTo(validBuf.length);
+  }
+
+  @Test
+  public void testDecodeString_invalidUtf8_strictThrowsAndLenientReplaces() throws Exception {
+    byte[] invalidUtf8 =
+        new byte[] {99, 10, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', (byte) 0x80, 'z'};
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () -> ArrayDecoders.decodeStringRequireUtf8(invalidUtf8, 1, registers));
+    int lenientPos = ArrayDecoders.decodeString(invalidUtf8, 1, registers);
+    assertThat(lenientPos).isEqualTo(invalidUtf8.length);
+    assertThat(registers.object1).isEqualTo("abcdefgh\uFFFDz");
+  }
+
+  @Test
+  public void testDecodeStringList_strictAndLenient_validAndInvalidAtOffset() throws Exception {
+    byte[] validListBuf =
+        new byte[] {
+          0,
+          4,
+          't',
+          'e',
+          's',
+          't',
+          (byte) TAG,
+          0,
+          (byte) TAG,
+          7,
+          'a',
+          (byte) 0xC3,
+          (byte) 0xA9,
+          'b',
+          (byte) 0xE2,
+          (byte) 0x82,
+          (byte) 0xAC
+        };
+    ProtobufArrayList<String> strictValid = new ProtobufArrayList<>();
+    int strictEnd =
+        ArrayDecoders.decodeStringListRequireUtf8(
+            TAG, validListBuf, 1, validListBuf.length, strictValid, registers);
+    assertThat(strictEnd).isEqualTo(validListBuf.length);
+    assertThat(strictValid).containsExactly("test", "", "a\u00e9b\u20ac").inOrder();
+
+    ProtobufArrayList<String> lenientValid = new ProtobufArrayList<>();
+    int lenientValidEnd =
+        ArrayDecoders.decodeStringList(
+            TAG, validListBuf, 1, validListBuf.length, lenientValid, registers);
+    assertThat(lenientValidEnd).isEqualTo(validListBuf.length);
+    assertThat(lenientValid).containsExactly("test", "", "a\u00e9b\u20ac").inOrder();
+
+    byte[] invalidListBuf =
+        new byte[] {0, 4, 't', 'e', 's', 't', (byte) TAG, 0, (byte) TAG, 3, 'a', (byte) 0x80, 'b'};
+    ProtobufArrayList<String> strictInvalid = new ProtobufArrayList<>();
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () ->
+            ArrayDecoders.decodeStringListRequireUtf8(
+                TAG, invalidListBuf, 1, invalidListBuf.length, strictInvalid, registers));
+    ProtobufArrayList<String> lenientInvalid = new ProtobufArrayList<>();
+    int lenientInvalidEnd =
+        ArrayDecoders.decodeStringList(
+            TAG, invalidListBuf, 1, invalidListBuf.length, lenientInvalid, registers);
+    assertThat(lenientInvalidEnd).isEqualTo(invalidListBuf.length);
+    assertThat(lenientInvalid).containsExactly("test", "", "a\uFFFDb").inOrder();
+  }
+
   // Encodes a single varint without a tag prefix.
   // For use when testing decoding of packed primitive lists.
   // e.g. size = -1 is not a proper byte size for a list.

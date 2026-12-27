@@ -261,6 +261,189 @@ public class DecodeUtf8Test extends TestCase {
     assertInvalidSlice(bytes, 0, bytes.length + 1);
   }
 
+  public void testAsciiFastPathBoundariesTightAndPaddedBuffers() throws Exception {
+    int[] lengths = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64};
+    int[] offsets = {0, 1, 3, 7};
+    byte[] nonAsciiBytes = {(byte) 0x80, (byte) 0xC2, (byte) 0xE0, (byte) 0xF0, (byte) 0xFF};
+    boolean[] paddings = {false, true};
+
+    for (boolean padded : paddings) {
+      for (int sliceOffset : offsets) {
+        for (int len : lengths) {
+          // Test both tight buffers (sliceOffset + len == buf.length) and padded guard-byte slices
+          // (0xFF before and after [sliceOffset, sliceOffset + len)) to catch off-by-one reads.
+          byte[] buf = new byte[sliceOffset + len + (padded ? 8 : 0)];
+          if (padded) {
+            for (int i = 0; i < buf.length; i++) {
+              buf[i] = (byte) 0xFF;
+            }
+          }
+          StringBuilder expectedAscii = new StringBuilder(len);
+          for (int i = 0; i < len; i++) {
+            byte b = (byte) (i == 0 ? 0x00 : (i == len - 1 ? 0x7F : ('a' + (i % 26))));
+            buf[sliceOffset + i] = b;
+            expectedAscii.append((char) b);
+          }
+          String expected = expectedAscii.toString();
+          assertDecode(expected, MOBILE_PROCESSOR.decodeUtf8(buf, sliceOffset, len));
+          assertDecode(expected, SERVER_PROCESSOR.decodeUtf8(buf, sliceOffset, len));
+          assertDecode(expected, Utf8.decodeUtf8(buf, sliceOffset, len));
+          if (len > 0) {
+            assertDecode(expected, Utf8.decodeUtf8Unchecked(buf, sliceOffset, len));
+            assertDecode(expected, Utf8.decodeUtf8LenientUnchecked(buf, sliceOffset, len));
+            assertDecode(
+                expected, MobileProcessor.decodeUtf8UncheckedStatic(buf, sliceOffset, len));
+            assertDecode(
+                expected, MobileProcessor.decodeUtf8LenientUncheckedStatic(buf, sliceOffset, len));
+          }
+
+          if (len == 0) {
+            continue;
+          }
+
+          // Check representative byte positions (start, 4-byte/tail boundaries, middle, end).
+          int[] probePositions = {0, 1, 3, 4, 7, 8, len / 2, len - 2, len - 1};
+          int prevPos = -1;
+          for (int pos : probePositions) {
+            if (pos < 0 || pos >= len || pos == prevPos) {
+              continue;
+            }
+            prevPos = pos;
+            byte saved0 = buf[sliceOffset + pos];
+            buf[sliceOffset + pos] = nonAsciiBytes[(pos + sliceOffset) % nonAsciiBytes.length];
+            assertThrows(
+                InvalidProtocolBufferException.class,
+                () -> MOBILE_PROCESSOR.decodeUtf8(buf, sliceOffset, len));
+            assertThrows(
+                InvalidProtocolBufferException.class,
+                () -> SERVER_PROCESSOR.decodeUtf8(buf, sliceOffset, len));
+            assertThrows(
+                InvalidProtocolBufferException.class,
+                () -> Utf8.decodeUtf8Unchecked(buf, sliceOffset, len));
+            assertThrows(
+                InvalidProtocolBufferException.class,
+                () -> MobileProcessor.decodeUtf8UncheckedStatic(buf, sliceOffset, len));
+            String expectedLenient = new String(buf, sliceOffset, len, UTF_8);
+            assertDecode(expectedLenient, Utf8.decodeUtf8LenientUnchecked(buf, sliceOffset, len));
+            assertDecode(
+                expectedLenient,
+                MobileProcessor.decodeUtf8LenientUncheckedStatic(buf, sliceOffset, len));
+            buf[sliceOffset + pos] = saved0;
+
+            if (pos + 2 <= len) {
+              byte saved1 = buf[sliceOffset + pos + 1];
+              buf[sliceOffset + pos] = (byte) 0xC3;
+              buf[sliceOffset + pos + 1] = (byte) 0xA9;
+              String expectedNonAscii =
+                  expected.substring(0, pos) + "\u00e9" + expected.substring(pos + 2);
+              assertDecode(expectedNonAscii, MOBILE_PROCESSOR.decodeUtf8(buf, sliceOffset, len));
+              assertDecode(expectedNonAscii, SERVER_PROCESSOR.decodeUtf8(buf, sliceOffset, len));
+              assertDecode(expectedNonAscii, Utf8.decodeUtf8Unchecked(buf, sliceOffset, len));
+              assertDecode(
+                  expectedNonAscii, Utf8.decodeUtf8LenientUnchecked(buf, sliceOffset, len));
+              assertDecode(
+                  expectedNonAscii,
+                  MobileProcessor.decodeUtf8LenientUncheckedStatic(buf, sliceOffset, len));
+              buf[sliceOffset + pos] = saved0;
+              buf[sliceOffset + pos + 1] = saved1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  public void testStrictAndLenientInvalidUtf8TruncationAndCategories() throws Exception {
+    byte[][] truncatedSequences = {
+      {(byte) 0xC2},
+      {(byte) 0xE2},
+      {(byte) 0xE2, (byte) 0x82},
+      {(byte) 0xF0},
+      {(byte) 0xF0, (byte) 0x9F},
+      {(byte) 0xF0, (byte) 0x9F, (byte) 0x98},
+    };
+    byte[][] invalidCompleteSequences = {
+      {(byte) 0xC2, 'x'}, // non-continuation after 2-byte lead
+      {(byte) 0xE2, (byte) 0x82, 'x'}, // non-continuation at 3rd byte of 3-byte sequence
+      {(byte) 0xF0, (byte) 0x9F, (byte) 0x98, 'x'}, // non-continuation at 4th byte of 4-byte seq
+      {(byte) 0xC0, (byte) 0xAF}, // overlong 2-byte
+      {(byte) 0xE0, (byte) 0x80, (byte) 0xAF}, // overlong 3-byte
+      {(byte) 0xF0, (byte) 0x80, (byte) 0x80, (byte) 0xAF}, // overlong 4-byte
+      {(byte) 0xED, (byte) 0xA0, (byte) 0x80}, // UTF-16 high surrogate
+      {(byte) 0xED, (byte) 0xBF, (byte) 0xBF}, // UTF-16 low surrogate
+      {(byte) 0xF4, (byte) 0x90, (byte) 0x80, (byte) 0x80}, // > U+10FFFF
+    };
+    int[] prefixLengths = {0, 1, 2, 3, 4, 5, 6, 8, 9, 16};
+    for (int prefixLen : prefixLengths) {
+      // Actual EOF truncation (no trailing bytes after the truncated sequence).
+      for (byte[] seq : truncatedSequences) {
+        byte[] eofBuf = new byte[prefixLen + seq.length];
+        for (int i = 0; i < prefixLen; i++) {
+          eofBuf[i] = (byte) ('A' + (i % 26));
+        }
+        System.arraycopy(seq, 0, eofBuf, prefixLen, seq.length);
+        assertInvalidStrictAndValidLenient(eofBuf, 0, eofBuf.length);
+
+        // Slice truncation with valid continuation bytes right beyond limit at buf[sliceEnd].
+        byte[] sliceBuf = new byte[1 + prefixLen + seq.length + 3];
+        sliceBuf[0] = (byte) 0xFF;
+        System.arraycopy(eofBuf, 0, sliceBuf, 1, eofBuf.length);
+        sliceBuf[1 + eofBuf.length] = (byte) 0xA9;
+        sliceBuf[1 + eofBuf.length + 1] = (byte) 0xAC;
+        sliceBuf[1 + eofBuf.length + 2] = (byte) 0x80;
+        assertInvalidStrictAndValidLenient(sliceBuf, 1, prefixLen + seq.length);
+      }
+
+      for (byte[] seq : invalidCompleteSequences) {
+        byte[] buf = new byte[prefixLen + seq.length + 2];
+        for (int i = 0; i < prefixLen; i++) {
+          buf[i] = (byte) ('A' + (i % 26));
+        }
+        System.arraycopy(seq, 0, buf, prefixLen, seq.length);
+        buf[prefixLen + seq.length] = 'y';
+        buf[prefixLen + seq.length + 1] = 'z';
+        assertInvalidStrictAndValidLenient(buf, 0, buf.length);
+      }
+
+      // Valid ASCII prefix followed by multi-byte UTF-8 exercises single-pass prefix copy.
+      byte[] tail = "caf\u00e9\u20ac\uD83D\uDE00!".getBytes(UTF_8);
+      byte[] mixed = new byte[prefixLen + tail.length];
+      StringBuilder expected = new StringBuilder();
+      for (int i = 0; i < prefixLen; i++) {
+        byte b = (byte) ('A' + (i % 26));
+        mixed[i] = b;
+        expected.append((char) b);
+      }
+      System.arraycopy(tail, 0, mixed, prefixLen, tail.length);
+      expected.append("caf\u00e9\u20ac\uD83D\uDE00!");
+      String expectedStr = expected.toString();
+      assertDecode(expectedStr, MOBILE_PROCESSOR.decodeUtf8(mixed, 0, mixed.length));
+      assertDecode(expectedStr, MobileProcessor.decodeUtf8UncheckedStatic(mixed, 0, mixed.length));
+      assertDecode(expectedStr, Utf8.decodeUtf8Unchecked(mixed, 0, mixed.length));
+      assertDecode(expectedStr, Utf8.decodeUtf8LenientUnchecked(mixed, 0, mixed.length));
+      assertDecode(
+          expectedStr, MobileProcessor.decodeUtf8LenientUncheckedStatic(mixed, 0, mixed.length));
+    }
+  }
+
+  private void assertInvalidStrictAndValidLenient(byte[] buf, int offset, int length) {
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () -> MobileProcessor.decodeUtf8UncheckedStatic(buf, offset, length));
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () -> MOBILE_PROCESSOR.decodeUtf8(buf, offset, length));
+    assertThrows(
+        InvalidProtocolBufferException.class,
+        () -> SERVER_PROCESSOR.decodeUtf8(buf, offset, length));
+    assertThrows(
+        InvalidProtocolBufferException.class, () -> Utf8.decodeUtf8Unchecked(buf, offset, length));
+    String expectedLenient = new String(buf, offset, length, UTF_8);
+    assertDecode(expectedLenient, Utf8.decodeUtf8LenientUnchecked(buf, offset, length));
+    assertDecode(
+        expectedLenient, MobileProcessor.decodeUtf8LenientUncheckedStatic(buf, offset, length));
+  }
+
   private void assertInvalid(int... bytesAsInt) throws Exception {
     byte[] bytes = new byte[bytesAsInt.length];
     for (int i = 0; i < bytesAsInt.length; i++) {

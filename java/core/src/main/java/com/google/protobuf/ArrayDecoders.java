@@ -14,7 +14,6 @@ import com.google.protobuf.GeneratedMessageLite.ExtensionDescriptor;
 import com.google.protobuf.Internal.EnumVerifier;
 import com.google.protobuf.Internal.ProtobufList;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
 /**
  * Helper functions to decode protobuf wire format from a byte array.
@@ -197,7 +196,7 @@ final class ArrayDecoders {
       registers.object1 = "";
       return position;
     } else {
-      registers.object1 = new String(data, position, length, StandardCharsets.UTF_8);
+      registers.object1 = Utf8.decodeUtf8LenientUnchecked(data, position, length);
       return position + length;
     }
   }
@@ -211,7 +210,7 @@ final class ArrayDecoders {
       registers.object1 = "";
       return position;
     } else {
-      registers.object1 = Utf8.decodeUtf8(data, position, length);
+      registers.object1 = Utf8.decodeUtf8Unchecked(data, position, length);
       return position + length;
     }
   }
@@ -692,7 +691,7 @@ final class ArrayDecoders {
     if (length == 0) {
       output.add("");
     } else {
-      String value = new String(data, position, length, StandardCharsets.UTF_8);
+      String value = Utf8.decodeUtf8LenientUnchecked(data, position, length);
       output.add(value);
       position += length;
     }
@@ -706,7 +705,7 @@ final class ArrayDecoders {
       if (nextLength == 0) {
         output.add("");
       } else {
-        String value = new String(data, position, nextLength, StandardCharsets.UTF_8);
+        String value = Utf8.decodeUtf8LenientUnchecked(data, position, nextLength);
         output.add(value);
         position += nextLength;
       }
@@ -727,10 +726,7 @@ final class ArrayDecoders {
     if (length == 0) {
       output.add("");
     } else {
-      if (!Utf8.isValidUtf8(data, position, position + length)) {
-        throw InvalidProtocolBufferException.invalidUtf8();
-      }
-      String value = new String(data, position, length, StandardCharsets.UTF_8);
+      String value = Utf8.decodeUtf8Unchecked(data, position, length);
       output.add(value);
       position += length;
     }
@@ -744,10 +740,7 @@ final class ArrayDecoders {
       if (nextLength == 0) {
         output.add("");
       } else {
-        if (!Utf8.isValidUtf8(data, position, position + nextLength)) {
-          throw InvalidProtocolBufferException.invalidUtf8();
-        }
-        String value = new String(data, position, nextLength, StandardCharsets.UTF_8);
+        String value = Utf8.decodeUtf8Unchecked(data, position, nextLength);
         output.add(value);
         position += nextLength;
       }
@@ -881,72 +874,72 @@ final class ArrayDecoders {
     if (extension.descriptor.isRepeated() && extension.descriptor.isPacked()) {
       switch (extension.getLiteType()) {
         case DOUBLE:
-        {
-          DoubleArrayList list = new DoubleArrayList();
-          position = decodePackedDoubleList(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            DoubleArrayList list = new DoubleArrayList();
+            position = decodePackedDoubleList(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case FLOAT:
-        {
-          FloatArrayList list = new FloatArrayList();
-          position = decodePackedFloatList(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            FloatArrayList list = new FloatArrayList();
+            position = decodePackedFloatList(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case INT64:
         case UINT64:
-        {
-          LongArrayList list = new LongArrayList();
-          position = decodePackedVarint64List(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            LongArrayList list = new LongArrayList();
+            position = decodePackedVarint64List(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case INT32:
         case UINT32:
-        {
-          IntArrayList list = new IntArrayList();
-          position = decodePackedVarint32List(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            IntArrayList list = new IntArrayList();
+            position = decodePackedVarint32List(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case FIXED64:
         case SFIXED64:
-        {
-          LongArrayList list = new LongArrayList();
-          position = decodePackedFixed64List(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            LongArrayList list = new LongArrayList();
+            position = decodePackedFixed64List(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case FIXED32:
         case SFIXED32:
-        {
-          IntArrayList list = new IntArrayList();
-          position = decodePackedFixed32List(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            IntArrayList list = new IntArrayList();
+            position = decodePackedFixed32List(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case BOOL:
-        {
-          BooleanArrayList list = new BooleanArrayList();
-          position = decodePackedBoolList(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            BooleanArrayList list = new BooleanArrayList();
+            position = decodePackedBoolList(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case SINT32:
-        {
-          IntArrayList list = new IntArrayList();
-          position = decodePackedSInt32List(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            IntArrayList list = new IntArrayList();
+            position = decodePackedSInt32List(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case SINT64:
-        {
-          LongArrayList list = new LongArrayList();
-          position = decodePackedSInt64List(data, position, list, registers);
-          extensions.setField(extension.descriptor, list);
-          break;
-        }
+          {
+            LongArrayList list = new LongArrayList();
+            position = decodePackedSInt64List(data, position, list, registers);
+            extensions.setField(extension.descriptor, list);
+            break;
+          }
         case ENUM:
           {
             IntArrayList list = new IntArrayList();

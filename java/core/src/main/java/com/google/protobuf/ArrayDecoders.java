@@ -234,11 +234,29 @@ final class ArrayDecoders {
   static <T> int decodeMessageField(
       Schema<T> schema, byte[] data, int position, int limit, Registers registers)
       throws IOException {
+    if (MessageSchema.isLiteSchema(schema)) {
+      return parseFreshLiteMessageField(
+          (MessageSchema<T>) schema, data, position, limit, registers);
+    }
     T msg = schema.newInstance();
     int offset = mergeMessageField(msg, schema, data, position, limit, registers);
     schema.makeImmutable(msg);
     registers.object1 = msg;
     return offset;
+  }
+
+  static <T> int parseFreshLiteMessageField(
+      MessageSchema<T> schema, byte[] data, int position, int limit, Registers registers)
+      throws IOException {
+    position = decodeLengthPrefixVarint(data, position, limit, registers);
+    final int end = position + registers.int1;
+    final T child = schema.newMutableLiteInstance();
+    registers.recursionDepth++;
+    checkRecursionLimit(registers.recursionDepth);
+    schema.parseFresh(child, data, position, end, registers);
+    registers.recursionDepth--;
+    registers.object1 = child;
+    return end;
   }
 
   /** Decodes a group value. */
@@ -1041,11 +1059,8 @@ final class ArrayDecoders {
                 position = decodeGroupField(fieldSchema, data, position, limit, endTag, registers);
                 extensions.addRepeatedField(extension.descriptor, registers.object1);
               } else {
-                Object oldValue = extensions.getField(extension.descriptor);
-                if (oldValue == null) {
-                  oldValue = fieldSchema.newInstance();
-                  extensions.setField(extension.descriptor, oldValue);
-                }
+                Object oldValue =
+                    mutableExtensionMessageForMerge(extensions, extension.descriptor, fieldSchema);
                 position =
                     mergeGroupField(
                         oldValue, fieldSchema, data, position, limit, endTag, registers);
@@ -1063,11 +1078,8 @@ final class ArrayDecoders {
                 position = decodeMessageField(fieldSchema, data, position, limit, registers);
                 extensions.addRepeatedField(extension.descriptor, registers.object1);
               } else {
-                Object oldValue = extensions.getField(extension.descriptor);
-                if (oldValue == null) {
-                  oldValue = fieldSchema.newInstance();
-                  extensions.setField(extension.descriptor, oldValue);
-                }
+                Object oldValue =
+                    mutableExtensionMessageForMerge(extensions, extension.descriptor, fieldSchema);
                 position =
                     mergeMessageField(oldValue, fieldSchema, data, position, limit, registers);
               }
@@ -1084,6 +1096,27 @@ final class ArrayDecoders {
       }
     }
     return position;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Object mutableExtensionMessageForMerge(
+      FieldSet<ExtensionDescriptor> extensions,
+      ExtensionDescriptor descriptor,
+      Schema<?> fieldSchema) {
+    Object oldValue = extensions.getField(descriptor);
+    if (oldValue == null) {
+      oldValue = fieldSchema.newInstance();
+      extensions.setField(descriptor, oldValue);
+      return oldValue;
+    }
+    if (oldValue instanceof GeneratedMessageLite<?, ?>
+        && !((GeneratedMessageLite<?, ?>) oldValue).isMutable()) {
+      Object mutableCopy = fieldSchema.newInstance();
+      ((Schema<Object>) fieldSchema).mergeFrom(mutableCopy, oldValue);
+      extensions.setField(descriptor, mutableCopy);
+      return mutableCopy;
+    }
+    return oldValue;
   }
 
   /** Decodes an unknown field. */
